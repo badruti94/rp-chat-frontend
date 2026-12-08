@@ -1,4 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, auth, authHeader, renewToken } from './api';
+import ToastHost from './ToastHost';
+import { toast } from './toast';
+import AuthView from './AuthView';
 
 const EMPTY_FORM = {
   name: '',
@@ -11,27 +15,6 @@ const EMPTY_FORM = {
   tags: '',
   avatar_url: '',
 };
-
-async function api(method, path, body) {
-  const res = await fetch(path, {
-    method,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const text = await res.text();
-  let data = null;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    data = { raw: text };
-  }
-  if (!res.ok) {
-    const msg =
-      data?.error?.message || data?.message || text || `HTTP ${res.status}`;
-    throw new Error(msg);
-  }
-  return data;
-}
 
 function renderContent(content) {
   const parts = [];
@@ -64,6 +47,7 @@ function Field({ label, hint, value, onChange, rows = 1 }) {
 }
 
 export default function App() {
+  const [user, setUser] = useState(() => auth.user());
   const [view, setView] = useState('home');
   const [characters, setCharacters] = useState([]);
   const [chats, setChats] = useState([]);
@@ -74,7 +58,6 @@ export default function App() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [editingId, setEditingId] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
   const [health, setHealth] = useState(null);
   const [memories, setMemories] = useState([]);
   const [showMemories, setShowMemories] = useState(false);
@@ -84,6 +67,8 @@ export default function App() {
     return Number.isFinite(saved) ? Math.min(100, Math.max(10, saved)) : 55;
   });
   const threadRef = useRef(null);
+  const busyRef = useRef(false);
+  const streamRef = useRef(null);
 
   useEffect(() => {
     localStorage.setItem('chatOpacity', String(chatOpacity));
@@ -101,14 +86,53 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    loadHome().catch((e) => setError(e.message || 'Gagal memuat'));
-  }, [loadHome]);
+    if (!user) return;
+    loadHome().catch((e) => toast.error(e.message || 'Gagal memuat'));
+  }, [loadHome, user]);
+
+  useEffect(() => {
+    function forcedLogout() {
+      setUser(null);
+      setView('home');
+      toast.error('Sesi berakhir, silakan masuk lagi.');
+    }
+    window.addEventListener('rp:logout', forcedLogout);
+    return () => window.removeEventListener('rp:logout', forcedLogout);
+  }, []);
+
+  async function logout() {
+    try {
+      if (auth.refreshToken()) {
+        await api('POST', '/auth/logout', {
+          refreshToken: auth.refreshToken(),
+        });
+      }
+    } catch {
+    }
+    auth.clear();
+    setUser(null);
+    setCharacter(null);
+    setChat(null);
+    setMessages([]);
+    setChats([]);
+    setView('home');
+  }
 
   useEffect(() => {
     if (threadRef.current) {
       threadRef.current.scrollTop = threadRef.current.scrollHeight;
     }
   }, [messages, busy]);
+
+  useEffect(() => {
+    if (streamRef.current) streamRef.current.abort();
+  }, [chat?.id]);
+
+  useEffect(() => {
+    return () => {
+      if (streamRef.current) streamRef.current.abort();
+    };
+  }, []);
 
   function setField(key, value) {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -117,7 +141,6 @@ export default function App() {
   function openCreate() {
     setEditingId(null);
     setForm(EMPTY_FORM);
-    setError('');
     setView('form');
   }
 
@@ -134,14 +157,12 @@ export default function App() {
       tags: item.tags || '',
       avatar_url: item.avatar_url || '',
     });
-    setError('');
     setView('form');
   }
 
   async function saveCharacter(e) {
     e.preventDefault();
     setBusy(true);
-    setError('');
     const payload = {
       ...form,
       avatar_url: form.avatar_url.trim() ? form.avatar_url.trim() : null,
@@ -154,7 +175,7 @@ export default function App() {
       await loadHome();
       setView('character');
     } catch (err) {
-      setError(err.message);
+      toast.error(err.message);
     } finally {
       setBusy(false);
     }
@@ -164,21 +185,45 @@ export default function App() {
     if (!character) return;
     if (!window.confirm(`Hapus ${character.name}? Thread-nya ikut terhapus.`)) return;
     setBusy(true);
-    setError('');
     try {
       await api('DELETE', `/characters/${character.id}`);
       setCharacter(null);
       await loadHome();
       setView('home');
     } catch (err) {
-      setError(err.message);
+      toast.error(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteChat() {
+    if (!chat || busy) return;
+    if (!window.confirm('Hapus obrolan ini beserta seluruh pesannya?')) return;
+    setBusy(true);
+    try {
+      await api('DELETE', `/chats/${chat.id}`);
+      setChat(null);
+      setMessages([]);
+      setMemories([]);
+      setShowMemories(false);
+      setDraft('');
+      if (character) {
+        const list = await api('GET', `/chats?character_id=${character.id}`);
+        setChats(list.data || []);
+        setView('character');
+      } else {
+        await loadHome();
+        setView('home');
+      }
+    } catch (err) {
+      toast.error(err.message);
     } finally {
       setBusy(false);
     }
   }
 
   async function openCharacter(item) {
-    setError('');
     setCharacter(item);
     const list = await api('GET', `/chats?character_id=${item.id}`);
     setChats(list.data || []);
@@ -186,7 +231,6 @@ export default function App() {
   }
 
   async function openChat(thread) {
-    setError('');
     setBusy(true);
     try {
       const detail = await api('GET', `/chats/${thread.id}`);
@@ -197,7 +241,7 @@ export default function App() {
       setShowMemories(false);
       setView('chat');
     } catch (e) {
-      setError(e.message);
+      toast.error(e.message);
     } finally {
       setBusy(false);
     }
@@ -206,7 +250,6 @@ export default function App() {
   async function newChat() {
     if (!character) return;
     setBusy(true);
-    setError('');
     try {
       const created = await api('POST', '/chats', {
         character_id: character.id,
@@ -214,28 +257,49 @@ export default function App() {
       });
       await openChat(created.data);
     } catch (e) {
-      setError(e.message);
+      toast.error(e.message);
       setBusy(false);
     }
   }
 
   async function send() {
     const text = draft.trim();
-    if (!text || !chat || busy) return;
+    if (!text || !chat || busyRef.current) return;
+    busyRef.current = true;
     setDraft('');
     setBusy(true);
-    setError('');
     setMessages((prev) => [
       ...prev,
       { id: `tmp-${Date.now()}`, role: 'user', content: text, kind: 'text' },
     ]);
     let acc = '';
+    if (streamRef.current) streamRef.current.abort();
+    const abortController = new AbortController();
+    streamRef.current = abortController;
+    const refreshMessages = async () => {
+      try {
+        const fresh = await api('GET', `/chats/${chat.id}/messages`);
+        setMessages(fresh.data || []);
+      } catch {
+      }
+    };
     try {
-      const res = await fetch(`/chats/${chat.id}/reply`, {
+      let res = await fetch(`/chats/${chat.id}/reply`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeader() },
         body: JSON.stringify({ content: text }),
+        signal: abortController.signal,
       });
+
+      if (res.status === 401 && (await renewToken())) {
+        res = await fetch(`/chats/${chat.id}/reply`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeader() },
+          body: JSON.stringify({ content: text }),
+          signal: abortController.signal,
+        });
+      }
+
       if (!res.ok || !res.body) {
         const t = await res.text();
         throw new Error(t.slice(0, 300) || `HTTP ${res.status}`);
@@ -278,19 +342,30 @@ export default function App() {
       const mem = await api('GET', `/chats/${chat.id}/memories`);
       setMemories(mem.data || []);
     } catch (e) {
-      setError(e.message);
-      if (!acc) {
-        setMessages((prev) => prev.filter((m) => m.role !== 'assistant' || m.content));
+      if (e?.name === 'AbortError') {
+        await new Promise((r) => setTimeout(r, 350));
+        await refreshMessages();
+      } else {
+        toast.error(e.message);
+        if (!acc) {
+          setMessages((prev) => prev.filter((m) => m.role !== 'assistant' || m.content));
+        }
       }
     } finally {
+      if (streamRef.current === abortController) streamRef.current = null;
+      busyRef.current = false;
       setBusy(false);
     }
+  }
+
+  function stopStream() {
+    if (streamRef.current) streamRef.current.abort();
+    toast.info('Balasan dihentikan. Teks yang sudah muncul tetap tersimpan.');
   }
 
   async function makeImagePrompt() {
     if (!chat || busy) return;
     setBusy(true);
-    setError('');
     try {
       const created = await api('POST', `/chats/${chat.id}/image-prompt`, {
         scene: draft.trim() || undefined,
@@ -300,29 +375,40 @@ export default function App() {
         setDraft('');
       }
     } catch (e) {
-      setError(e.message);
+      toast.error(e.message);
     } finally {
       setBusy(false);
     }
   }
 
   function copyText(text) {
-    navigator.clipboard?.writeText(text);
+    navigator.clipboard?.writeText(text).then(
+      () => toast.success('Teks disalin'),
+      () => toast.error('Gagal menyalin teks'),
+    );
   }
 
   async function extractMemories() {
     if (!chat || busy) return;
     setBusy(true);
-    setError('');
     try {
       const extracted = await api('POST', `/chats/${chat.id}/memories`);
       setMemories(extracted.data || []);
       setShowMemories(true);
     } catch (e) {
-      setError(e.message);
+      toast.error(e.message);
     } finally {
       setBusy(false);
     }
+  }
+
+  if (!user) {
+    return (
+      <>
+        <AuthView onLogin={(data) => setUser(data)} />
+        <ToastHost />
+      </>
+    );
   }
 
   if (view === 'form') {
@@ -337,7 +423,6 @@ export default function App() {
           </button>
           <h2>{editingId ? 'Ubah karakter' : 'Karakter baru'}</h2>
         </header>
-        {error ? <p className="err">{error}</p> : null}
         <form className="form" onSubmit={saveCharacter}>
           <Field label="Nama" value={form.name} onChange={(v) => setField('name', v)} />
           <Field
@@ -416,8 +501,15 @@ export default function App() {
           >
             Memori{memories.length ? ` (${memories.length})` : ''}
           </button>
+          <button
+            className="ghost danger"
+            type="button"
+            disabled={busy}
+            onClick={deleteChat}
+          >
+            Hapus
+          </button>
         </header>
-        {error ? <p className="err">{error}</p> : null}
         {showBgSettings ? (
           <div className="bg-settings">
             <label className="field">
@@ -493,16 +585,27 @@ export default function App() {
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               placeholder="Tulis pesan…"
+              aria-label="Tulis pesan"
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (
+                  e.key === 'Enter' &&
+                  !e.shiftKey &&
+                  !e.nativeEvent.isComposing
+                ) {
                   e.preventDefault();
                   send();
                 }
               }}
             />
-            <button className="send" type="submit" disabled={busy || !draft.trim()}>
-              Kirim
-            </button>
+            {busy ? (
+              <button className="send stop" type="button" onClick={stopStream}>
+                Hentikan
+              </button>
+            ) : (
+              <button className="send" type="submit" disabled={!draft.trim()}>
+                Kirim
+              </button>
+            )}
           </div>
           <button className="ghost" type="button" disabled={busy} onClick={makeImagePrompt}>
             Buat prompt gambar
@@ -521,14 +624,13 @@ export default function App() {
             className="back"
             onClick={() => {
               setView('home');
-              loadHome().catch((e) => setError(e.message));
+              loadHome().catch((e) => toast.error(e.message));
             }}
           >
             Kembali
           </button>
           <h2>{character.name}</h2>
         </header>
-        {error ? <p className="err">{error}</p> : null}
         <div className="list">
           {character.avatar_url ? (
             <img
@@ -541,6 +643,10 @@ export default function App() {
             {character.age_label}
             {character.tags ? ` · ${character.tags}` : ''}
           </p>
+          <p className="meta owner" style={{ padding: '0 6px 8px' }}>
+            oleh {character.owner_name || 'sistem'}
+            {character.is_owner ? ' · karaktermu' : ''}
+          </p>
           {character.greeting ? (
             <p className="snip" style={{ padding: '0 6px 12px' }}>
               {character.greeting}
@@ -550,12 +656,16 @@ export default function App() {
             <button className="send" style={{ flex: 1 }} onClick={newChat} disabled={busy}>
               Chat baru
             </button>
-            <button className="ghost" onClick={() => openEdit(character)}>
-              Ubah
-            </button>
-            <button className="ghost danger" onClick={deleteCharacter} disabled={busy}>
-              Hapus
-            </button>
+            {character.is_owner ? (
+              <>
+                <button className="ghost" onClick={() => openEdit(character)}>
+                  Ubah
+                </button>
+                <button className="ghost danger" onClick={deleteCharacter} disabled={busy}>
+                  Hapus
+                </button>
+              </>
+            ) : null}
           </div>
           {mine.length === 0 ? (
             <p className="empty">Belum ada thread.</p>
@@ -576,11 +686,17 @@ export default function App() {
 
   return (
     <div className="app">
+      <ToastHost />
       <header className="top">
         <h1>Fantasia</h1>
         {health?.model ? <span className="hint">{health.model}</span> : null}
+        <span className="hint" style={{ marginLeft: 'auto' }}>
+          {user.name}
+        </span>
+        <button className="ghost" type="button" onClick={logout}>
+          Keluar
+        </button>
       </header>
-      {error ? <p className="err">{error}</p> : null}
       <div className="list">
         <button className="send" style={{ width: '100%', marginBottom: 12 }} onClick={openCreate}>
           Karakter baru
@@ -598,6 +714,10 @@ export default function App() {
               <p className="meta">
                 {c.age_label}
                 {c.tags ? ` · ${c.tags}` : ''}
+              </p>
+              <p className="meta owner">
+                oleh {c.owner_name || 'sistem'}
+                {c.is_owner ? ' · karaktermu' : ''}
               </p>
               <p className="snip">{c.greeting}</p>
               </div>
