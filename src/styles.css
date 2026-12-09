@@ -275,3 +275,32 @@ textarea {
 .meta.owner {
   color: #7f8ea3;
 }
+
+.loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: #9a9aaa;
+  font-size: 0.85rem;
+  padding: 20px 12px;
+  margin: 0;
+}
+.thread-scroll .loading {
+  margin: auto;
+}
+.spinner {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 2px solid #2a2a34;
+  border-top-color: #6d5efc;
+  animation: spin 0.7s linear infinite;
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation-duration: 1.8s; }
+}

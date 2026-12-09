@@ -9,6 +9,15 @@ function errMessage(error, fallback = 'Terjadi kesalahan') {
   return error?.response?.data?.message || error?.message || fallback;
 }
 
+function Loader({ label = 'Memuat…' }) {
+  return (
+    <p className="loading" role="status" aria-live="polite">
+      <span className="spinner" aria-hidden="true" />
+      <span>{label}</span>
+    </p>
+  );
+}
+
 const EMPTY_FORM = {
   name: '',
   age_label: '18 tahun',
@@ -62,7 +71,11 @@ export default function App() {
   const [draft, setDraft] = useState('');
   const [form, setForm] = useState(EMPTY_FORM);
   const [editingId, setEditingId] = useState(null);
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState(null);
+  const [loadingHome, setLoadingHome] = useState(() => Boolean(auth.user()));
+  const [loadingChats, setLoadingChats] = useState(false);
+  const [loadingChat, setLoadingChat] = useState(false);
+  const busy = pending !== null;
   const [health, setHealth] = useState(null);
   const [memories, setMemories] = useState([]);
   const [showMemories, setShowMemories] = useState(false);
@@ -80,14 +93,19 @@ export default function App() {
   }, [chatOpacity]);
 
   const loadHome = useCallback(async () => {
-    const [h, c, t] = await Promise.all([
-      api.get('health'),
-      api.get('characters'),
-      api.get('chats'),
-    ]);
-    setHealth(h.data);
-    setCharacters(c.data.data || []);
-    setChats(t.data.data || []);
+    setLoadingHome(true);
+    try {
+      const [h, c, t] = await Promise.all([
+        api.get('health'),
+        api.get('characters'),
+        api.get('chats'),
+      ]);
+      setHealth(h.data);
+      setCharacters(c.data.data || []);
+      setChats(t.data.data || []);
+    } finally {
+      setLoadingHome(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -106,6 +124,8 @@ export default function App() {
   }, []);
 
   async function logout() {
+    if (pending) return;
+    setPending('logout');
     try {
       if (auth.refreshToken()) {
         await api.post('auth/logout', {
@@ -113,6 +133,8 @@ export default function App() {
         });
       }
     } catch {
+    } finally {
+      setPending(null);
     }
     auth.clear();
     setUser(null);
@@ -167,7 +189,8 @@ export default function App() {
 
   async function saveCharacter(e) {
     e.preventDefault();
-    setBusy(true);
+    if (pending) return;
+    setPending('save');
     const payload = {
       ...form,
       avatar_url: form.avatar_url.trim() ? form.avatar_url.trim() : null,
@@ -182,14 +205,15 @@ export default function App() {
     } catch (err) {
       toast.error(errMessage(err));
     } finally {
-      setBusy(false);
+      setPending(null);
     }
   }
 
   async function deleteCharacter() {
     if (!character) return;
+    if (pending) return;
     if (!window.confirm(`Hapus ${character.name}? Thread-nya ikut terhapus.`)) return;
-    setBusy(true);
+    setPending('delete');
     try {
       await api.delete(`characters/${character.id}`);
       setCharacter(null);
@@ -198,14 +222,14 @@ export default function App() {
     } catch (err) {
       toast.error(errMessage(err));
     } finally {
-      setBusy(false);
+      setPending(null);
     }
   }
 
   async function deleteChat() {
-    if (!chat || busy) return;
+    if (!chat || pending) return;
     if (!window.confirm('Hapus obrolan ini beserta seluruh pesannya?')) return;
-    setBusy(true);
+    setPending('delete');
     try {
       await api.delete(`chats/${chat.id}`);
       setChat(null);
@@ -226,37 +250,50 @@ export default function App() {
     } catch (err) {
       toast.error(errMessage(err));
     } finally {
-      setBusy(false);
+      setPending(null);
     }
   }
 
   async function openCharacter(item) {
     setCharacter(item);
-    const list = await api.get('chats', { params: { character_id: item.id } });
-    setChats(list.data.data || []);
+    setChats([]);
     setView('character');
+    setLoadingChats(true);
+    try {
+      const list = await api.get('chats', { params: { character_id: item.id } });
+      setChats(list.data.data || []);
+    } catch (e) {
+      toast.error(errMessage(e));
+    } finally {
+      setLoadingChats(false);
+    }
   }
 
   async function openChat(thread) {
-    setBusy(true);
+    setChat(thread);
+    setMessages([]);
+    setMemories([]);
+    setShowMemories(false);
+    setView('chat');
+    setLoadingChat(true);
     try {
       const detail = await api.get(`chats/${thread.id}`);
       setChat(detail.data.data.chat);
       setMessages(detail.data.data.messages || []);
       const mem = await api.get(`chats/${thread.id}/memories`);
       setMemories(mem.data.data || []);
-      setShowMemories(false);
-      setView('chat');
     } catch (e) {
       toast.error(errMessage(e));
+      setChat(null);
+      setView('character');
     } finally {
-      setBusy(false);
+      setLoadingChat(false);
     }
   }
 
   async function newChat() {
-    if (!character) return;
-    setBusy(true);
+    if (!character || pending) return;
+    setPending('chat');
     try {
       const created = await api.post('chats', {
         character_id: character.id,
@@ -265,16 +302,17 @@ export default function App() {
       await openChat(created.data.data);
     } catch (e) {
       toast.error(errMessage(e));
-      setBusy(false);
+    } finally {
+      setPending(null);
     }
   }
 
   async function send() {
     const text = draft.trim();
-    if (!text || !chat || busyRef.current) return;
+    if (!text || !chat || busyRef.current || loadingChat) return;
     busyRef.current = true;
     setDraft('');
-    setBusy(true);
+    setPending('send');
     setMessages((prev) => [
       ...prev,
       { id: `tmp-${Date.now()}`, role: 'user', content: text, kind: 'text' },
@@ -360,7 +398,7 @@ export default function App() {
     } finally {
       if (streamRef.current === abortController) streamRef.current = null;
       busyRef.current = false;
-      setBusy(false);
+      setPending(null);
     }
   }
 
@@ -370,8 +408,8 @@ export default function App() {
   }
 
   async function makeImagePrompt() {
-    if (!chat || busy) return;
-    setBusy(true);
+    if (!chat || pending || loadingChat) return;
+    setPending('image');
     try {
       const created = await api.post(`chats/${chat.id}/image-prompt`, {
         scene: draft.trim() || undefined,
@@ -383,7 +421,7 @@ export default function App() {
     } catch (e) {
       toast.error(errMessage(e));
     } finally {
-      setBusy(false);
+      setPending(null);
     }
   }
 
@@ -395,8 +433,8 @@ export default function App() {
   }
 
   async function extractMemories() {
-    if (!chat || busy) return;
-    setBusy(true);
+    if (!chat || pending || loadingChat) return;
+    setPending('memory');
     try {
       const extracted = await api.post(`chats/${chat.id}/memories`);
       setMemories(extracted.data.data || []);
@@ -404,7 +442,7 @@ export default function App() {
     } catch (e) {
       toast.error(errMessage(e));
     } finally {
-      setBusy(false);
+      setPending(null);
     }
   }
 
@@ -472,7 +510,7 @@ export default function App() {
           />
           <Field label="Tag" value={form.tags} onChange={(v) => setField('tags', v)} />
           <button className="send" type="submit" disabled={busy}>
-            Simpan
+            {pending === 'save' ? 'Menyimpan…' : 'Simpan'}
           </button>
         </form>
       </div>
@@ -513,7 +551,7 @@ export default function App() {
             disabled={busy}
             onClick={deleteChat}
           >
-            Hapus
+            {pending === 'delete' ? 'Menghapus…' : 'Hapus'}
           </button>
         </header>
         {showBgSettings ? (
@@ -536,7 +574,7 @@ export default function App() {
         {showMemories ? (
           <div className="memories">
             <button className="ghost" type="button" disabled={busy} onClick={extractMemories}>
-              Ekstrak dari riwayat
+              {pending === 'memory' ? 'Mengekstrak…' : 'Ekstrak dari riwayat'}
             </button>
             {memories.length === 0 ? (
               <p className="hint">Belum ada catatan. Extract jalan otomatis setelah reply, atau tekan tombol di atas.</p>
@@ -560,23 +598,25 @@ export default function App() {
             />
           ) : null}
           <div className="thread-scroll" ref={threadRef}>
-          {messages.map((m) => (
-            <div
-              key={m.id}
-              className={`bubble ${m.role} ${m.kind === 'image_prompt' ? 'image_prompt' : ''}`}
-            >
-              {m.kind === 'image_prompt' ? (
-                <span className="kind">Prompt gambar</span>
-              ) : null}
-              {renderContent(m.content || '')}
-              {m.kind === 'image_prompt' ? (
-                <button className="copy" onClick={() => copyText(m.content)}>
-                  Salin
-                </button>
-              ) : null}
-            </div>
-          ))}
-          {busy ? <p className="hint">Mengetik…</p> : null}
+          {loadingChat ? <Loader label="Membuka obrolan…" /> : null}
+          {!loadingChat &&
+            messages.map((m) => (
+              <div
+                key={m.id}
+                className={`bubble ${m.role} ${m.kind === 'image_prompt' ? 'image_prompt' : ''}`}
+              >
+                {m.kind === 'image_prompt' ? (
+                  <span className="kind">Prompt gambar</span>
+                ) : null}
+                {renderContent(m.content || '')}
+                {m.kind === 'image_prompt' ? (
+                  <button className="copy" onClick={() => copyText(m.content)}>
+                    Salin
+                  </button>
+                ) : null}
+              </div>
+            ))}
+          {pending === 'send' ? <p className="hint">Mengetik…</p> : null}
           </div>
         </div>
         <form
@@ -603,18 +643,22 @@ export default function App() {
                 }
               }}
             />
-            {busy ? (
+            {pending === 'send' ? (
               <button className="send stop" type="button" onClick={stopStream}>
                 Hentikan
               </button>
             ) : (
-              <button className="send" type="submit" disabled={!draft.trim()}>
+              <button
+                className="send"
+                type="submit"
+                disabled={!draft.trim() || loadingChat}
+              >
                 Kirim
               </button>
             )}
           </div>
           <button className="ghost" type="button" disabled={busy} onClick={makeImagePrompt}>
-            Buat prompt gambar
+            {pending === 'image' ? 'Membuat prompt…' : 'Buat prompt gambar'}
           </button>
         </form>
       </div>
@@ -659,25 +703,41 @@ export default function App() {
             </p>
           ) : null}
           <div className="row" style={{ marginBottom: 12 }}>
-            <button className="send" style={{ flex: 1 }} onClick={newChat} disabled={busy}>
-              Chat baru
+            <button
+              className="send"
+              style={{ flex: 1 }}
+              onClick={newChat}
+              disabled={busy || loadingChats}
+            >
+              {pending === 'chat' ? 'Membuka…' : 'Chat baru'}
             </button>
             {character.is_owner ? (
               <>
-                <button className="ghost" onClick={() => openEdit(character)}>
+                <button
+                  className="ghost"
+                  onClick={() => openEdit(character)}
+                  disabled={loadingChats}
+                >
                   Ubah
                 </button>
                 <button className="ghost danger" onClick={deleteCharacter} disabled={busy}>
-                  Hapus
+                  {pending === 'delete' ? 'Menghapus…' : 'Hapus'}
                 </button>
               </>
             ) : null}
           </div>
-          {mine.length === 0 ? (
+          {loadingChats ? (
+            <Loader label="Memuat thread…" />
+          ) : mine.length === 0 ? (
             <p className="empty">Belum ada thread.</p>
           ) : (
             mine.map((c) => (
-              <button key={c.id} className="card" onClick={() => openChat(c)}>
+              <button
+                key={c.id}
+                className="card"
+                onClick={() => openChat(c)}
+                disabled={loadingChat}
+              >
                 <p className="name">{c.title || character.name}</p>
                 <p className="meta">
                   {new Date(c.updated_at || c.created_at).toLocaleString('id-ID')}
@@ -699,15 +759,27 @@ export default function App() {
         <span className="hint" style={{ marginLeft: 'auto' }}>
           {user.name}
         </span>
-        <button className="ghost" type="button" onClick={logout}>
-          Keluar
+        <button
+          className="ghost"
+          type="button"
+          onClick={logout}
+          disabled={pending === 'logout'}
+        >
+          {pending === 'logout' ? 'Keluar…' : 'Keluar'}
         </button>
       </header>
       <div className="list">
-        <button className="send" style={{ width: '100%', marginBottom: 12 }} onClick={openCreate}>
+        <button
+          className="send"
+          style={{ width: '100%', marginBottom: 12 }}
+          onClick={openCreate}
+          disabled={loadingHome || busy}
+        >
           Karakter baru
         </button>
-        {characters.length === 0 ? (
+        {loadingHome ? (
+          <Loader label="Memuat karakter…" />
+        ) : characters.length === 0 ? (
           <p className="empty">Tidak ada karakter.</p>
         ) : (
           characters.map((c) => (
