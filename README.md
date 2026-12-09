@@ -4,6 +4,18 @@ Frontend untuk [rp-chat-backend](https://github.com/badruti94/rp-chat-backend) â
 
 **React + Vite**, dipasang sebagai PWA (manifest + service worker).
 
+## Demo live
+
+| Bagian | URL |
+| --- | --- |
+| Demo aplikasi | https://rp-chat-frontend.vercel.app/ |
+| Backend yang dipakai | https://rp-chat-backend.vercel.app (nilai `VITE_API_URL` saat build) |
+| Halaman portofolio | https://badruti94.github.io/ |
+
+Indikator status backend di aplikasi memakai `GET /health`, jadi kalau backend tidak aktif
+aplikasi akan menampilkan status offline alih-alih memuat daftar karakter.
+
+
 ## Fitur
 
 - Daftar karakter dengan avatar
