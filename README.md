@@ -1,31 +1,45 @@
-# RP Chat Frontend
-
-Frontend untuk [rp-chat-backend](https://github.com/badruti94/rp-chat-backend) — antarmuka percakapan roleplay dengan karakter.
-
-**React + Vite**, dipasang sebagai PWA (manifest + service worker).
-
-## Fitur
-
-- Daftar karakter dengan avatar
-- Membuat dan membuka sesi chat
-- Mengirim pesan dan menampilkan balasan model
-- Indikator status backend (`/health`)
-- PWA: bisa dipasang di layar utama (`public/manifest.webmanifest`, `public/sw.js`, ikon 192/512)
-
-## Menjalankan
-
-```bash
-npm install
-npm run dev      # http://localhost:5173
-npm run build    # hasil produksi di dist/
-```
-
-Backend dijalankan terpisah di `http://localhost:3000`. Proxy dev sudah diatur di
-`vite.config.js` untuk `/health`, `/models`, `/characters`, `/chats`, dan `/api-docs`.
-
-## Konfigurasi
-
-Tidak ada file env: seluruh request memakai path relatif yang diteruskan proxy Vite ke backend.
-Kalau frontend dan backend di host berbeda, ubah target proxy di `vite.config.js`.
-
+# RP Chat Frontend
+
+Frontend untuk [rp-chat-backend](https://github.com/badruti94/rp-chat-backend) — antarmuka percakapan roleplay dengan karakter.
+
+**React + Vite**, dipasang sebagai PWA (manifest + service worker).
+
+## Fitur
+
+- Daftar karakter dengan avatar
+- Membuat dan membuka sesi chat
+- Mengirim pesan dan menampilkan balasan model
+- Indikator status backend (`/health`)
+- PWA: bisa dipasang di layar utama (`public/manifest.webmanifest`, `public/sw.js`, ikon 192/512)
+
+## Menjalankan
+
+```bash
+npm install
+npm run dev      # http://localhost:5173
+npm run build    # hasil produksi di dist/
+```
+
+Backend dijalankan terpisah di `http://localhost:3000`. Semua request API lewat satu Axios
+instance di `src/api/axios.js`, jadi `vite.config.js` tidak lagi memakai proxy dev.
+
+## Konfigurasi
+
+| Variabel | Keterangan |
+|---|---|
+| `VITE_API_URL` | base URL backend, mis. `http://localhost:3000` |
+
+Salin `.env.example` menjadi `.env` lalu sesuaikan nilainya.
+
+## Auth
+
+- `src/api/axios.js` — Axios instance + interceptor: menempelkan `Authorization: Bearer <token>`
+  di tiap request, dan saat respons `401` menukar refresh token sekali (single-flight) lewat
+  `POST /auth/refresh`, lalu mengulang request asal. Kalau refresh gagal, sesi dibersihkan dan
+  event `rp:logout` dipancarkan.
+- `src/api/auth.js` — helper sesi: simpan/baca/hapus `token`, `refreshToken`, dan `user` di
+  `localStorage`.
+- Endpoint SSE `POST /chats/:id/reply` tetap memakai `fetch` + `ReadableStream` (Axios di browser
+  tidak bisa membaca body bertahap), tapi token & refresh-nya memakai helper yang sama.
+
 > Proyek portofolio/belajar, bukan sistem produksi.

@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { api, auth } from './api';
+import api from './api/axios';
+import { auth } from './api/auth';
 import { toast } from './toast';
 
 const EMPTY_FORM = { name: '', email: '', password: '', otp: '', new_password: '' };
@@ -24,17 +25,17 @@ export default function AuthView({ onLogin }) {
     setInfo('');
     try {
       if (mode === 'login') {
-        const res = await api('POST', '/auth/login', {
+        const res = await api.post('auth/login', {
           email: form.email,
           password: form.password,
         });
-        auth.save(res.data);
-        onLogin(res.data);
+        auth.save(res.data.data);
+        onLogin(res.data.data);
         return;
       }
 
       if (mode === 'register') {
-        await api('POST', '/auth/register', {
+        await api.post('auth/register', {
           name: form.name,
           email: form.email,
           password: form.password,
@@ -47,28 +48,28 @@ export default function AuthView({ onLogin }) {
       }
 
       if (mode === 'verify') {
-        await api('POST', '/auth/register/verify', {
+        await api.post('auth/register/verify', {
           email: form.email,
           otp: form.otp,
         });
-        const res = await api('POST', '/auth/login', {
+        const res = await api.post('auth/login', {
           email: form.email,
           password: form.password,
         });
-        auth.save(res.data);
-        onLogin(res.data);
+        auth.save(res.data.data);
+        onLogin(res.data.data);
         return;
       }
 
       if (mode === 'forgot') {
-        await api('POST', '/auth/forget-password', { email: form.email });
+        await api.post('auth/forget-password', { email: form.email });
         setInfo('Kode OTP untuk reset sudah dibuat. Masukkan OTP dan password baru.');
         setMode('reset');
         return;
       }
 
       if (mode === 'reset') {
-        await api('POST', '/auth/reset-password', {
+        await api.post('auth/reset-password', {
           email: form.email,
           otp: form.otp,
           new_password: form.new_password,
@@ -78,7 +79,7 @@ export default function AuthView({ onLogin }) {
         setMode('login');
       }
     } catch (err) {
-      toast.error(err.message);
+      toast.error(err?.response?.data?.message || err.message);
     } finally {
       setBusy(false);
     }

@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, auth, authHeader, renewToken } from './api';
+import api, { baseURL, refreshAccessToken } from './api/axios';
+import { auth, authHeader } from './api/auth';
 import ToastHost from './ToastHost';
 import { toast } from './toast';
 import AuthView from './AuthView';
+
+function errMessage(error, fallback = 'Terjadi kesalahan') {
+  return error?.response?.data?.message || error?.message || fallback;
+}
 
 const EMPTY_FORM = {
   name: '',
@@ -76,18 +81,18 @@ export default function App() {
 
   const loadHome = useCallback(async () => {
     const [h, c, t] = await Promise.all([
-      fetch('/health').then((r) => r.json()),
-      api('GET', '/characters'),
-      api('GET', '/chats'),
+      api.get('health'),
+      api.get('characters'),
+      api.get('chats'),
     ]);
-    setHealth(h);
-    setCharacters(c.data || []);
-    setChats(t.data || []);
+    setHealth(h.data);
+    setCharacters(c.data.data || []);
+    setChats(t.data.data || []);
   }, []);
 
   useEffect(() => {
     if (!user) return;
-    loadHome().catch((e) => toast.error(e.message || 'Gagal memuat'));
+    loadHome().catch((e) => toast.error(errMessage(e, 'Gagal memuat')));
   }, [loadHome, user]);
 
   useEffect(() => {
@@ -103,7 +108,7 @@ export default function App() {
   async function logout() {
     try {
       if (auth.refreshToken()) {
-        await api('POST', '/auth/logout', {
+        await api.post('auth/logout', {
           refreshToken: auth.refreshToken(),
         });
       }
@@ -169,13 +174,13 @@ export default function App() {
     };
     try {
       const saved = editingId
-        ? await api('PUT', `/characters/${editingId}`, payload)
-        : await api('POST', '/characters', payload);
-      setCharacter(saved.data);
+        ? await api.put(`characters/${editingId}`, payload)
+        : await api.post('characters', payload);
+      setCharacter(saved.data.data);
       await loadHome();
       setView('character');
     } catch (err) {
-      toast.error(err.message);
+      toast.error(errMessage(err));
     } finally {
       setBusy(false);
     }
@@ -186,12 +191,12 @@ export default function App() {
     if (!window.confirm(`Hapus ${character.name}? Thread-nya ikut terhapus.`)) return;
     setBusy(true);
     try {
-      await api('DELETE', `/characters/${character.id}`);
+      await api.delete(`characters/${character.id}`);
       setCharacter(null);
       await loadHome();
       setView('home');
     } catch (err) {
-      toast.error(err.message);
+      toast.error(errMessage(err));
     } finally {
       setBusy(false);
     }
@@ -202,22 +207,24 @@ export default function App() {
     if (!window.confirm('Hapus obrolan ini beserta seluruh pesannya?')) return;
     setBusy(true);
     try {
-      await api('DELETE', `/chats/${chat.id}`);
+      await api.delete(`chats/${chat.id}`);
       setChat(null);
       setMessages([]);
       setMemories([]);
       setShowMemories(false);
       setDraft('');
       if (character) {
-        const list = await api('GET', `/chats?character_id=${character.id}`);
-        setChats(list.data || []);
+        const list = await api.get('chats', {
+          params: { character_id: character.id },
+        });
+        setChats(list.data.data || []);
         setView('character');
       } else {
         await loadHome();
         setView('home');
       }
     } catch (err) {
-      toast.error(err.message);
+      toast.error(errMessage(err));
     } finally {
       setBusy(false);
     }
@@ -225,23 +232,23 @@ export default function App() {
 
   async function openCharacter(item) {
     setCharacter(item);
-    const list = await api('GET', `/chats?character_id=${item.id}`);
-    setChats(list.data || []);
+    const list = await api.get('chats', { params: { character_id: item.id } });
+    setChats(list.data.data || []);
     setView('character');
   }
 
   async function openChat(thread) {
     setBusy(true);
     try {
-      const detail = await api('GET', `/chats/${thread.id}`);
-      setChat(detail.data.chat);
-      setMessages(detail.data.messages || []);
-      const mem = await api('GET', `/chats/${thread.id}/memories`);
-      setMemories(mem.data || []);
+      const detail = await api.get(`chats/${thread.id}`);
+      setChat(detail.data.data.chat);
+      setMessages(detail.data.data.messages || []);
+      const mem = await api.get(`chats/${thread.id}/memories`);
+      setMemories(mem.data.data || []);
       setShowMemories(false);
       setView('chat');
     } catch (e) {
-      toast.error(e.message);
+      toast.error(errMessage(e));
     } finally {
       setBusy(false);
     }
@@ -251,13 +258,13 @@ export default function App() {
     if (!character) return;
     setBusy(true);
     try {
-      const created = await api('POST', '/chats', {
+      const created = await api.post('chats', {
         character_id: character.id,
         title: character.name,
       });
-      await openChat(created.data);
+      await openChat(created.data.data);
     } catch (e) {
-      toast.error(e.message);
+      toast.error(errMessage(e));
       setBusy(false);
     }
   }
@@ -278,26 +285,25 @@ export default function App() {
     streamRef.current = abortController;
     const refreshMessages = async () => {
       try {
-        const fresh = await api('GET', `/chats/${chat.id}/messages`);
-        setMessages(fresh.data || []);
+        const fresh = await api.get(`chats/${chat.id}/messages`);
+        setMessages(fresh.data.data || []);
       } catch {
       }
     };
     try {
-      let res = await fetch(`/chats/${chat.id}/reply`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeader() },
-        body: JSON.stringify({ content: text }),
-        signal: abortController.signal,
-      });
-
-      if (res.status === 401 && (await renewToken())) {
-        res = await fetch(`/chats/${chat.id}/reply`, {
+      const replyUrl = `${baseURL}/chats/${chat.id}/reply`;
+      const requestReply = () =>
+        fetch(replyUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...authHeader() },
           body: JSON.stringify({ content: text }),
           signal: abortController.signal,
         });
+
+      let res = await requestReply();
+
+      if (res.status === 401 && (await refreshAccessToken())) {
+        res = await requestReply();
       }
 
       if (!res.ok || !res.body) {
@@ -337,16 +343,16 @@ export default function App() {
           }
         }
       }
-      const fresh = await api('GET', `/chats/${chat.id}/messages`);
-      setMessages(fresh.data || []);
-      const mem = await api('GET', `/chats/${chat.id}/memories`);
-      setMemories(mem.data || []);
+      const fresh = await api.get(`chats/${chat.id}/messages`);
+      setMessages(fresh.data.data || []);
+      const mem = await api.get(`chats/${chat.id}/memories`);
+      setMemories(mem.data.data || []);
     } catch (e) {
       if (e?.name === 'AbortError') {
         await new Promise((r) => setTimeout(r, 350));
         await refreshMessages();
       } else {
-        toast.error(e.message);
+        toast.error(errMessage(e));
         if (!acc) {
           setMessages((prev) => prev.filter((m) => m.role !== 'assistant' || m.content));
         }
@@ -367,15 +373,15 @@ export default function App() {
     if (!chat || busy) return;
     setBusy(true);
     try {
-      const created = await api('POST', `/chats/${chat.id}/image-prompt`, {
+      const created = await api.post(`chats/${chat.id}/image-prompt`, {
         scene: draft.trim() || undefined,
       });
-      if (created?.data) {
-        setMessages((prev) => [...prev, created.data]);
+      if (created?.data?.data) {
+        setMessages((prev) => [...prev, created.data.data]);
         setDraft('');
       }
     } catch (e) {
-      toast.error(e.message);
+      toast.error(errMessage(e));
     } finally {
       setBusy(false);
     }
@@ -392,11 +398,11 @@ export default function App() {
     if (!chat || busy) return;
     setBusy(true);
     try {
-      const extracted = await api('POST', `/chats/${chat.id}/memories`);
-      setMemories(extracted.data || []);
+      const extracted = await api.post(`chats/${chat.id}/memories`);
+      setMemories(extracted.data.data || []);
       setShowMemories(true);
     } catch (e) {
-      toast.error(e.message);
+      toast.error(errMessage(e));
     } finally {
       setBusy(false);
     }
@@ -624,7 +630,7 @@ export default function App() {
             className="back"
             onClick={() => {
               setView('home');
-              loadHome().catch((e) => toast.error(e.message));
+              loadHome().catch((e) => toast.error(errMessage(e)));
             }}
           >
             Kembali
